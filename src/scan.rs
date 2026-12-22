@@ -1,5 +1,6 @@
 //! Numérisation : pages, nettoyage, reconnaissance du texte, PDF et nom du document.
 
+use crate::rectoverso::Depart;
 use eframe::egui::ColorImage;
 use std::collections::BTreeMap;
 use std::fs;
@@ -212,29 +213,49 @@ pub fn travailler(s: Scanner, nettoie: bool, dire: &dyn Fn(Msg), suite: Receiver
     });
 }
 
-/// Photocopie : numérise la feuille et l'envoie à l'imprimante en `n` exemplaires
-pub fn photocopier(s: &Scanner, file: &str, n: u32, noir: bool) -> Result<String, String> {
+/// Numérise un côté pour la photocopie
+pub fn face(s: &Scanner, nom: &str, noir: bool) -> Result<PathBuf, String> {
     let d = dossier_travail().with_file_name("photocopies");
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    let p = d.join(format!("copie-{}.png", std::process::id()));
-    let r = (|| {
-        let mode = if noir { "--mode=Gray" } else { "--mode=Color" };
-        if numeriser(s, &p, &["--resolution=300", mode]).is_err() {
-            numeriser(s, &p, &[]).map_err(|e| format!("la numérisation a échoué. {e}"))?;
-        }
-        if noir {
-            let g = image::open(&p).map_err(|e| e.to_string())?.to_luma8();
-            g.save(&p).map_err(|e| e.to_string())?;
-        }
-        let gris = ["-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray"];
-        let mut options = vec!["-o", "fit-to-page"];
-        if noir {
-            options.extend(gris);
-        }
-        crate::imprimer(file, &p.display().to_string(), n, &options)
-    })();
+    let p = d.join(format!("{nom}-{}.png", std::process::id()));
+    let mode = if noir { "--mode=Gray" } else { "--mode=Color" };
+    if numeriser(s, &p, &["--resolution=300", mode]).is_err() {
+        numeriser(s, &p, &[]).map_err(|e| {
+            let _ = fs::remove_file(&p);
+            format!("la numérisation a échoué. {e}")
+        })?;
+    }
+    if noir {
+        image::open(&p).map_err(|e| e.to_string())?.to_luma8().save(&p).map_err(|e| e.to_string())?;
+    }
+    Ok(p)
+}
+
+fn options(noir: bool) -> Vec<String> {
+    let mut o = vec!["-o", "fit-to-page"];
+    if noir {
+        o.extend(["-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray"]);
+    }
+    o.into_iter().map(String::from).collect()
+}
+
+/// Photocopie d'un seul côté, en `n` exemplaires
+pub fn photocopier(s: &Scanner, file: &str, n: u32, noir: bool) -> Result<String, String> {
+    let p = face(s, "copie", noir)?;
+    let r = crate::envoyer(file, &p, n, &options(noir));
     // lp garde sa propre copie
     let _ = fs::remove_file(&p);
+    r.map(|_| crate::envoye(n))
+}
+
+/// Deuxième côté de la feuille, puis impression recto verso
+pub fn photocopier_verso(s: &Scanner, recto: &Path, file: &str, sait: bool, n: u32, noir: bool) -> Result<Depart, String> {
+    let verso = face(s, "verso", noir)?;
+    let pdf = verso.with_extension("pdf");
+    let r = crate::rectoverso::pdf_images(&[Some(recto), Some(&verso)], &pdf).and_then(|_| crate::rectoverso::lancer(file, sait, &pdf, n, options(noir)));
+    for f in [recto, &verso, &pdf] {
+        let _ = fs::remove_file(f);
+    }
     r
 }
 
@@ -273,6 +294,12 @@ mod essais {
         let s = Scanner { adresse: "test:0".into(), nom: "essai".into() };
         println!("{:?}", photocopier(&s, &f, 3, true).unwrap());
         println!("{:?}", photocopier(&s, &f, 2, false).unwrap());
+        for sait in [false, true] {
+            let r = face(&s, "recto", true).unwrap();
+            let d = photocopier_verso(&s, &r, &f, sait, 2, true).unwrap();
+            assert_eq!(matches!(d, Depart::Tourner(_)), !sait);
+            assert!(!r.exists());
+        }
         assert!(photocopier(&s, "file_qui_n_existe_pas", 1, false).is_err());
     }
 

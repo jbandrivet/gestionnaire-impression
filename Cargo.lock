@@ -729,6 +729,7 @@ name = "gestionnaire-impression"
 version = "2.2.0"
 dependencies = [
  "eframe",
+ "flate2",
  "image",
  "zip",
 ]

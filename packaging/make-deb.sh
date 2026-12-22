@@ -53,8 +53,9 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
-Depends: libc6 (>= $GLIBC), libgcc-s1, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxcb1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcursor1, libxrandr2, libxi6, cups-client, cups-ipp-utils, sane-utils, tesseract-ocr, tesseract-ocr-fra, tesseract-ocr-eng, ghostscript, zenity, xdg-utils, xdg-user-dirs, ca-certificates, curl, apt, pkexec | policykit-1, polkitd | policykit-1
+Depends: libc6 (>= $GLIBC), libgcc-s1, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1, libxcb1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcursor1, libxrandr2, libxi6, cups-client, cups-ipp-utils, sane-utils, tesseract-ocr, tesseract-ocr-fra, tesseract-ocr-eng, ghostscript, qpdf, zenity, xdg-utils, xdg-user-dirs, ca-certificates, curl, apt, pkexec | policykit-1, polkitd | policykit-1
 Recommends: cups, avahi-daemon, libnss-mdns, sane-airscan, ipp-usb, fonts-dejavu-core
+Suggests: libreoffice-writer
 Maintainer: Jean-Baptiste Andrivet <jbandrivet@users.noreply.github.com>
 Description: niveaux d'encre, numérisation et impression
  Demande leur niveau d'encre aux imprimantes, en Wi-Fi ou en USB, numérise

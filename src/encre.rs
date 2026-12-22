@@ -48,6 +48,8 @@ pub struct File {
     pub info: String,
     pub uri: String,
     pub date: i64,
+    /// Imprime seule des deux côtés
+    pub recto_verso: bool,
     pub cartouches: Vec<Cartouche>,
 }
 
@@ -195,6 +197,10 @@ fn ipptool(uri: &str, operation: &str, attributs: &str) -> String {
         "{{\nOPERATION {operation}\nGROUP operation-attributes-tag\nATTR charset attributes-charset utf-8\n\
          ATTR language attributes-natural-language fr\n{cible}ATTR keyword requested-attributes {attributs}\n}}\n"
     );
+    questionner(uri, &essai)
+}
+
+fn questionner(uri: &str, essai: &str) -> String {
     let lance = Command::new("timeout")
         .args(["12", "ipptool", "-T", "6", "-X", uri, "/dev/stdin"])
         .stdin(Stdio::piped())
@@ -216,6 +222,7 @@ fn lire_files(xml: &str) -> Vec<File> {
             info: v.texte("printer-info"),
             uri: v.texte("device-uri"),
             date: v.nombres("marker-change-time").first().copied().unwrap_or(0),
+            recto_verso: v.textes("sides-supported").iter().any(|s| s.starts_with("two-sided")),
             cartouches: cartouches(v),
         })
         .filter(|f| !f.nom.is_empty())
@@ -227,7 +234,7 @@ pub fn files() -> Vec<File> {
     lire_files(&ipptool(
         "ipp://localhost/",
         "CUPS-Get-Printers",
-        "printer-name,printer-info,device-uri,marker-names,marker-levels,marker-low-levels,marker-colors,marker-types,marker-change-time",
+        "printer-name,printer-info,device-uri,marker-names,marker-levels,marker-low-levels,marker-colors,marker-types,marker-change-time,sides-supported",
     ))
 }
 
@@ -284,6 +291,17 @@ pub fn joignables() -> Vec<(String, String)> {
 /// Modèle de l'imprimante à cette adresse, si elle répond
 pub fn modele(uri: &str) -> Option<String> {
     interroger(uri).map(|r| r.modele)
+}
+
+/// État d'un travail d'impression (numéro IPP : 5 en cours, 9 fini, 7 annulé, 8 échoué)
+pub fn etat_travail(file: &str, id: &str) -> Option<i64> {
+    let uri = format!("ipp://localhost/printers/{file}");
+    let essai = format!(
+        "{{\nOPERATION Get-Job-Attributes\nGROUP operation-attributes-tag\nATTR charset attributes-charset utf-8\n\
+         ATTR language attributes-natural-language fr\nATTR uri printer-uri $uri\nATTR integer job-id {id}\n\
+         ATTR keyword requested-attributes job-state\n}}\n"
+    );
+    reponses(&questionner(&uri, &essai)).first()?.nombres("job-state").first().copied()
 }
 
 fn date(secondes: i64) -> String {

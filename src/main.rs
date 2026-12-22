@@ -3,12 +3,14 @@
 mod encre;
 mod imprimantes;
 mod maj;
+mod rectoverso;
 mod scan;
 mod theme;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui};
 use encre::{Cartouche, File, Imprimante, Source};
 use imprimantes::Trouvee;
+use rectoverso::{Depart, Reglage, Suite};
 use scan::{Msg, Scanner};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,7 +42,12 @@ enum Retour {
     Document(PathBuf),
     Range(Result<Option<PathBuf>, String>),
     Imprime(Result<String, String>),
-    Copie(Result<String, String>),
+    /// Impression partie ; vrai = depuis la photocopie
+    Parti(bool, Result<Depart, String>),
+    /// Premier côté de la feuille à photocopier
+    Face(Result<PathBuf, String>),
+    /// Les feuilles du premier côté sont sorties (ou non)
+    Sorti(String, Result<(), String>),
 }
 
 struct Appli {
@@ -71,10 +78,18 @@ struct Appli {
     imprime_cours: bool,
     message: Option<(String, Color32)>,
     exemplaires: u32,
+    recto_verso: bool,
+    /// Premier côté imprimé, tas à retourner
+    suite: Option<Suite>,
+    sorti: bool,
+    reglage: Reglage,
 
     copies: u32,
     copie_noir: bool,
     copie_cours: bool,
+    copie_deux: bool,
+    /// Premier côté numérisé, l'autre reste à faire
+    face: Option<PathBuf>,
     copie_message: Option<(String, Color32)>,
 
     maj: Option<Receiver<maj::Message>>,
@@ -137,13 +152,25 @@ fn ranger(source: &Path, cible: &mut PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-fn imprimer(file: &str, doc: &str, n: u32, options: &[&str]) -> Result<String, String> {
-    let o = Command::new("lp").args(["-d", file, "-n", &n.to_string()]).args(options).args(["--", doc]).output().map_err(|e| format!("lp : {e}"))?;
-    if o.status.success() {
-        Ok(if n > 1 { format!("Envoyé à l'imprimante en {n} exemplaires.") } else { "Envoyé à l'imprimante.".into() })
-    } else {
-        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+/// Envoie à l'imprimante ; rend le nom du travail
+pub fn envoyer(file: &str, doc: &Path, n: u32, options: &[String]) -> Result<String, String> {
+    let o = Command::new("lp")
+        .args(["-d", file, "-n", &n.to_string()])
+        .args(options)
+        .arg("--")
+        .arg(doc)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| format!("lp : {e}"))?;
+    if !o.status.success() {
+        return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
     }
+    let t = String::from_utf8_lossy(&o.stdout).into_owned();
+    Ok(t.split("request id is ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string())
+}
+
+fn envoye(n: u32) -> String {
+    if n > 1 { format!("Envoyé à l'imprimante en {n} exemplaires.") } else { "Envoyé à l'imprimante.".into() }
 }
 
 impl Appli {
@@ -180,9 +207,15 @@ impl Appli {
             imprime_cours: false,
             message: None,
             exemplaires: 1,
+            recto_verso: false,
+            suite: None,
+            sorti: false,
+            reglage: Reglage::default(),
             copies: 1,
             copie_noir: true,
             copie_cours: false,
+            copie_deux: false,
+            face: None,
             copie_message: None,
             maj: maj::chercher(cc.egui_ctx.clone()),
             note_maj: None,
@@ -196,6 +229,12 @@ impl Appli {
         a.lire_encre(&cc.egui_ctx);
         a.chercher_scanners(&cc.egui_ctx);
         a.lire_files(&cc.egui_ctx);
+        // Compilation d'essai seulement : montre l'écran « retourner le papier »
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GI_TOURNER").is_some() {
+            a.suite = Some(Suite { file: "essai".into(), pdf: "/".into(), pages: 7, exemplaires: 1, options: vec![], travail: String::new() });
+            a.sorti = true;
+        }
         a
     }
 
@@ -294,19 +333,64 @@ impl Appli {
                         Err(e) => self.noter(&format!("Enregistrement impossible : {e}")),
                     }
                 }
-                Retour::Copie(r) => {
-                    self.copie_cours = false;
-                    self.copie_message = Some(match r {
-                        Ok(t) => (t, VERT),
-                        Err(e) => (format!("Échec : {e}"), ROUGE),
-                    });
-                }
                 Retour::Imprime(r) => {
+                    // Autre côté du recto verso ; en cas d'échec, on peut recommencer
                     self.imprime_cours = false;
                     self.message = Some(match r {
-                        Ok(t) => (t, VERT),
+                        Ok(t) => {
+                            self.suite = None;
+                            (t, VERT)
+                        }
                         Err(e) => (format!("Échec : {e}"), ROUGE),
                     });
+                    self.copie_message = self.message.clone();
+                }
+                Retour::Parti(copie, r) => {
+                    if copie {
+                        self.copie_cours = false;
+                        self.face = None;
+                    } else {
+                        self.imprime_cours = false;
+                    }
+                    let m = match r {
+                        Ok(Depart::Fait(t)) => Some((t, VERT)),
+                        Ok(Depart::Tourner(s)) => {
+                            self.reglage = rectoverso::reglage(&s.file);
+                            self.sorti = false;
+                            self.suite = Some(s.clone());
+                            self.a_cote(ctx, move || {
+                                let r = rectoverso::attendre(&s);
+                                Retour::Sorti(s.travail, r)
+                            });
+                            None
+                        }
+                        Err(e) => Some((format!("Échec : {e}"), ROUGE)),
+                    };
+                    if copie { self.copie_message = m } else { self.message = m }
+                }
+                Retour::Face(r) => {
+                    self.copie_cours = false;
+                    match r {
+                        Ok(p) => self.face = Some(p),
+                        Err(e) => self.copie_message = Some((format!("Échec : {e}"), ROUGE)),
+                    }
+                }
+                Retour::Sorti(travail, r) => {
+                    // Rien à dire si on a déjà continué ou abandonné
+                    if self.suite.as_ref().is_some_and(|s| s.travail == travail) && !self.sorti {
+                        match r {
+                            Ok(()) => {
+                                self.sorti = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                            }
+                            Err(e) => {
+                                self.suite = None;
+                                let m = Some((format!("Échec : {e}"), ROUGE));
+                                self.message = m.clone();
+                                self.copie_message = m;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -462,6 +546,9 @@ impl Appli {
     // -----------------------------------------------------------------------
     fn vue_copie(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if self.suite.is_some() {
+            return self.vue_tourner(ui);
+        }
         let libre = !self.copie_cours && self.scan.is_none() && !self.dialogue;
         self.choix_scanner(ui, libre);
         ui.add_space(12.0);
@@ -475,22 +562,42 @@ impl Appli {
             ui.add_space(12.0);
             ui.radio_value(&mut self.copie_noir, false, "Couleur");
         });
-        ui.add_space(14.0);
-        ui.label(RichText::new("Placez la feuille dans le scanner, puis cliquez sur « Photocopier ».").color(GRIS));
         ui.add_space(4.0);
+        ui.add_enabled_ui(libre && self.face.is_none(), |ui| {
+            faces(ui, &mut self.copie_deux);
+        });
+        ui.add_space(14.0);
         let choisi = self.scanners.as_ref().and_then(|l| l.get(self.scanner)).cloned();
+        let deuxieme = self.face.is_some();
+        if deuxieme {
+            ui.label(RichText::new("Retournez la feuille sur la vitre du scanner, puis numérisez l'autre côté.").font(police_gras(13.0)));
+        } else {
+            ui.label(RichText::new("Placez la feuille dans le scanner, puis cliquez sur « Photocopier ».").color(GRIS));
+        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(libre && choisi.is_some() && !self.files.is_empty(), |ui| {
-                if bouton(ui, "Photocopier", true).clicked() {
-                    let (s, f, n, noir) = (choisi.unwrap(), self.files[self.file].nom.clone(), self.copies, self.copie_noir);
+                if bouton(ui, if deuxieme { "Numériser l'autre côté" } else { "Photocopier" }, true).clicked() {
+                    let f = &self.files[self.file];
+                    let (s, file, sait) = (choisi.unwrap(), f.nom.clone(), f.recto_verso);
+                    let (n, noir, face) = (self.copies, self.copie_noir, self.face.clone());
                     self.copie_cours = true;
                     self.copie_message = None;
-                    self.a_cote(&ctx, move || Retour::Copie(scan::photocopier(&s, &f, n, noir)));
+                    if let Some(face) = face {
+                        self.a_cote(&ctx, move || Retour::Parti(true, scan::photocopier_verso(&s, &face, &file, sait, n, noir)));
+                    } else if self.copie_deux {
+                        self.a_cote(&ctx, move || Retour::Face(scan::face(&s, "recto", noir)));
+                    } else {
+                        self.a_cote(&ctx, move || Retour::Parti(true, scan::photocopier(&s, &file, n, noir).map(Depart::Fait)));
+                    }
                 }
             });
+            if deuxieme && libre && bouton(ui, "Annuler", false).clicked() {
+                self.face = None;
+            }
             if self.copie_cours {
                 ui.spinner();
-                ui.label("Numérisation puis envoi à l'imprimante…");
+                ui.label("Numérisation…");
             }
         });
         if let Some((t, c)) = &self.copie_message {
@@ -594,6 +701,9 @@ impl Appli {
     //  Impression
     // -----------------------------------------------------------------------
     fn vue_impression(&mut self, ui: &mut Ui) {
+        if self.suite.is_some() {
+            return self.vue_tourner(ui);
+        }
         let ctx = ui.ctx().clone();
         ui.label(RichText::new("Imprimante").font(police_gras(13.0)));
         self.choix_imprimante(ui);
@@ -613,6 +723,14 @@ impl Appli {
         });
         ui.add_space(12.0);
         nombre(ui, &mut self.exemplaires);
+        ui.add_space(8.0);
+        faces(ui, &mut self.recto_verso);
+        if self.recto_verso {
+            if let Some(f) = self.files.get(self.file) {
+                let t = if f.recto_verso { "Cette imprimante imprime toute seule des deux côtés." } else { "Cette imprimante n'imprime qu'un côté : je vous dirai quand retourner le tas de feuilles." };
+                ui.label(RichText::new(t).color(GRIS));
+            }
+        }
         ui.add_space(14.0);
         ui.add_enabled_ui(!self.imprime_cours && !self.files.is_empty() && !self.document.trim().is_empty(), |ui| {
             if bouton(ui, "Imprimer", true).clicked() {
@@ -620,7 +738,10 @@ impl Appli {
                     let (f, d, n) = (self.files[self.file].nom.clone(), self.document.clone(), self.exemplaires);
                     self.imprime_cours = true;
                     self.message = None;
-                    self.a_cote(&ctx, move || Retour::Imprime(imprimer(&f, &d, n, &[])));
+                    let (deux, sait) = (self.recto_verso, self.files[self.file].recto_verso);
+                    self.a_cote(&ctx, move || {
+                        Retour::Parti(false, if deux { rectoverso::lancer(&f, sait, Path::new(&d), n, vec![]) } else { envoyer(&f, Path::new(&d), n, &[]).map(|_| Depart::Fait(envoye(n))) })
+                    });
                 } else {
                     self.message = Some(("Fichier introuvable.".into(), ROUGE));
                 }
@@ -628,6 +749,65 @@ impl Appli {
         });
         if let Some((t, c)) = &self.message {
             ui.add_space(6.0);
+            ui.label(RichText::new(t).color(*c));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Recto verso à la main
+    // -----------------------------------------------------------------------
+    fn vue_tourner(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(s) = self.suite.clone() else { return };
+        let n = s.feuilles();
+        let mot = if n > 1 { "feuilles" } else { "feuille" };
+        ui.label(RichText::new(if self.sorti { "C'est le moment de retourner le papier" } else { "Premier côté en cours d'impression" }).font(police_gras(17.0)));
+        ui.add_space(6.0);
+        if !self.sorti {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{n} {mot} à sortir. Ne touchez à rien pour l'instant, je vous préviens dès que c'est fini."));
+            });
+            ui.add_space(10.0);
+        } else {
+            Frame::new().fill(Color32::from_rgb(0xFD, 0xF0, 0xE2)).stroke(Stroke::new(1.5, SEL)).corner_radius(4).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for t in [
+                    format!("1.  Attendez que la dernière feuille soit sortie, puis prenez le tas ({n} {mot}) sans changer l'ordre."),
+                    "2.  Retournez-le d'un bloc, comme on tourne la page d'un livre.".into(),
+                    "3.  Retirez le papier qui reste dans le bac et mettez le tas à la place : côté blanc là où l'imprimante imprime (vers vous si le bac est à l'arrière), le haut de la page rentrant en premier.".into(),
+                    "4.  Cliquez sur « Imprimer l'autre côté ».".into(),
+                ] {
+                    ui.add(egui::Label::new(RichText::new(t).font(police(14.0))).wrap());
+                    ui.add_space(3.0);
+                }
+            });
+            ui.add_space(10.0);
+            ui.label(RichText::new("Si la dernière fois l'autre côté est mal sorti, cochez (le réglage est gardé) :").color(GRIS));
+            ui.checkbox(&mut self.reglage.inverse, "Les pages n'étaient pas dans le bon ordre");
+            ui.checkbox(&mut self.reglage.tourne, "L'autre côté était à l'envers (tête en bas)");
+            ui.add_space(12.0);
+        }
+        ui.horizontal(|ui| {
+            if self.sorti {
+                ui.add_enabled_ui(!self.imprime_cours, |ui| {
+                    if bouton(ui, "Imprimer l'autre côté", true).clicked() {
+                        let r = self.reglage;
+                        self.imprime_cours = true;
+                        self.message = None;
+                        self.a_cote(&ctx, move || Retour::Imprime(rectoverso::autre_cote(&s, r)));
+                    }
+                });
+            } else if bouton(ui, "Tout est déjà sorti", false).clicked() {
+                self.sorti = true;
+            }
+            ui.add_enabled_ui(!self.imprime_cours, |ui| {
+                if bouton(ui, "Laisser l'autre côté blanc", false).clicked() {
+                    self.suite = None;
+                }
+            });
+        });
+        if let Some((t, c)) = self.message.as_ref().filter(|(_, c)| *c == ROUGE) {
             ui.label(RichText::new(t).color(*c));
         }
     }
@@ -721,6 +901,14 @@ impl Appli {
             });
         });
     }
+}
+
+fn faces(ui: &mut Ui, deux: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.radio_value(deux, false, "Un seul côté");
+        ui.add_space(12.0);
+        ui.radio_value(deux, true, "Recto verso");
+    });
 }
 
 /// Nombre d'exemplaires, au clic ou au clavier

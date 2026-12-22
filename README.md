@@ -8,6 +8,7 @@ Une petite fenêtre pour s'occuper de ses imprimantes sous Linux :
 - **Photocopie** : scanne la feuille et l'imprime, noir ou couleur, en 1 à 99 exemplaires ;
 - **Numérisation** : plusieurs pages, texte reconnu, nom proposé, PDF (ZIP à partir de 2 pages) ;
 - **Impression** : choix de l'imprimante, du document et du nombre d'exemplaires ;
+- **Recto verso** : même si l'imprimante n'imprime qu'un côté, il dit quand retourner le tas ;
 - **Imprimantes** : en ajouter (Wi-Fi, USB, adresse) et en supprimer.
 
 Certaines vieilles imprimantes ne donnent pas leur niveau d'encre.
