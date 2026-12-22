@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Gestionnaire Impression</vendor>
+  <icon_name>gestionnaire-impression</icon_name>
+
+  <!-- Mettre l'appli à jour depuis sa page GitHub : l'adresse est fixe et seul
+       un paquet gestionnaire-impression plus récent est accepté. Permis sans mot de passe
+       à la personne assise devant l'ordinateur. -->
+  <action id="org.gestionnaireimpression.automaj">
+    <description>Update Gestionnaire Impression</description>
+    <description xml:lang="fr">Mettre à jour Gestionnaire Impression</description>
+    <message>Authentication is required to update Gestionnaire Impression</message>
+    <message xml:lang="fr">Une authentification est nécessaire pour mettre à jour Gestionnaire Impression</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gestionnaire-impression/auto-maj</annotate>
+  </action>
+</policyconfig>

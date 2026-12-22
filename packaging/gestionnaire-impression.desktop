@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gestionnaire Impression
+Comment=Niveaux d'encre, numérisation et impression
+Exec=/usr/bin/gestionnaire-impression
+Icon=gestionnaire-impression
+Terminal=false
+Categories=Utility;Office;
+Keywords=encre;imprimante;scanner;numériser;imprimer;cartouche;
+StartupWMClass=gestionnaire-impression

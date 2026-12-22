@@ -1,0 +1,21 @@
+[package]
+name = "gestionnaire-impression"
+version = "2.2.0"
+edition = "2021"
+description = "Niveaux d'encre, numérisation avec reconnaissance de texte et impression"
+license = "GPL-3.0-or-later"
+authors = ["Jean-Baptiste Andrivet"]
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
